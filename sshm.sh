@@ -3,9 +3,13 @@
 # SSH Connection Manager - Cross-Platform Version
 # Supports macOS, Linux, and Windows (WSL/Git Bash)
 
+VERSION="1.0.0"
+
 CONFIG_FILE="$HOME/.ssh/ssh_connections.conf"
 KEYCHAIN_SERVICE="ssh-connection-manager"
 ENCRYPTED_PASS_FILE="$HOME/.ssh/ssh_passwords.enc"
+SSHM_SCRIPT_PATH="${BASH_SOURCE[0]}"
+UPDATE_URL="https://raw.githubusercontent.com/Niyiojeyinka/ssh-connection-manager/main/sshm.sh"
 
 # Colors for output
 RED='\033[0;31m'
@@ -624,6 +628,76 @@ connect() {
     fi
 }
 
+# Download beside the installed script so replacement is an atomic rename.
+# A subshell scopes the cleanup trap to this operation.
+update_self() (
+    local target="$SSHM_SCRIPT_PATH" link directory temporary="" hops=0 latest_version
+    if [[ "$target" != */* ]]; then
+        target=$(command -v "$target") || return 1
+    fi
+    while [ -L "$target" ]; do
+        hops=$((hops + 1))
+        if [ "$hops" -gt 40 ]; then
+            echo "Cannot resolve script symlink."
+            return 1
+        fi
+        link=$(readlink "$target") || return 1
+        case "$link" in
+            /*) target="$link" ;;
+            *) target="$(dirname "$target")/$link" ;;
+        esac
+    done
+    directory=$(cd "$(dirname "$target")" && pwd -P) || return 1
+    target="$directory/$(basename "$target")"
+    if [ ! -f "$target" ] || [ ! -w "$target" ] || [ ! -w "$directory" ]; then
+        echo "Cannot update $target: script and directory must be writable."
+        return 1
+    fi
+    temporary=$(mktemp "$directory/.sshm-update.XXXXXX") || return 1
+    trap 'rm -f -- "$temporary"' EXIT
+    trap 'exit 1' HUP INT TERM
+    echo "Downloading latest SSH Connection Manager from GitHub..."
+    if command -v curl &> /dev/null; then
+        curl --fail --silent --show-error --location --connect-timeout 15 --max-time 120 \
+            "$UPDATE_URL" -o "$temporary" || return 1
+    elif command -v wget &> /dev/null; then
+        wget -q --timeout=30 --tries=2 "$UPDATE_URL" -O "$temporary" || return 1
+    else
+        echo "Update requires curl or wget."
+        return 1
+    fi
+    if [ ! -s "$temporary" ] || ! head -n 1 "$temporary" | grep -qx '#!/bin/bash' ||
+        ! grep -q '^# SSH Connection Manager' "$temporary" || ! bash -n "$temporary"; then
+        echo "Downloaded file is not a valid SSH Connection Manager script; update cancelled."
+        return 1
+    fi
+    # Read version metadata as data; never execute the downloaded script.
+    latest_version=$(sed -n 's/^VERSION="\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' "$temporary")
+    if ! [[ "$latest_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+        echo "Downloaded script has missing or invalid version metadata; update cancelled."
+        return 1
+    fi
+    echo "Installed: $VERSION; available: $latest_version"
+    if [ "$latest_version" = "$VERSION" ]; then
+        echo "Already up to date (v$VERSION)."
+        return 0
+    fi
+    if ! awk -v current="$VERSION" -v latest="$latest_version" 'BEGIN {
+        split(current, c, "."); split(latest, n, ".")
+        for (i=1; i<=3; i++) {
+            if (n[i]+0 > c[i]+0) exit 0
+            if (n[i]+0 < c[i]+0) exit 1
+        }
+        exit 1
+    }'; then
+        echo "Available version is older; keeping v$VERSION."
+        return 0
+    fi
+    chmod 755 "$temporary" || return 1
+    mv -f -- "$temporary" "$target" || return 1
+    echo "SSH Connection Manager updated: v$VERSION -> v$latest_version. Connections and credentials preserved."
+)
+
 # Show help
 show_help() {
     echo ""
@@ -632,6 +706,7 @@ show_help() {
     echo -e "${BLUE}║                Platform: ${YELLOW}$OS_TYPE${BLUE}                          ║${NC}"
     echo -e "${BLUE}╚════════════════════════════════════════════════════════╝${NC}"
     echo ""
+    echo "Version: $VERSION"
     echo -e "${YELLOW}USAGE${NC}"
     echo -e "  sshm ${GREEN}[command]${NC} ${BLUE}[options]${NC}"
     echo ""
@@ -640,6 +715,8 @@ show_help() {
     echo -e "  ${GREEN}add${NC}                   Add a new connection"
     echo -e "  ${GREEN}connect${NC}, ${GREEN}c${NC} ${BLUE}[n]${NC}        Connect to server by number or name"
     echo -e "  ${GREEN}edit${NC}                  Edit configuration file"
+    echo -e "  ${GREEN}version${NC}, ${GREEN}--version${NC}    Show installed version"
+    echo -e "  ${GREEN}update${NC}                Update this script from GitHub"
     echo -e "  ${GREEN}update-password${NC}       Update password for a connection"
     echo -e "  ${GREEN}delete${NC}, ${GREEN}del${NC}           Delete a connection"
     echo -e "  ${GREEN}clear${NC} [--connections | --all-ssh]  Clear data with confirmation"
@@ -727,6 +804,21 @@ show_help() {
 
 # Main script logic
 main() {
+    case "${1:-}" in
+        version|--version|-V)
+            echo "sshm $VERSION"
+            return 0
+            ;;
+    esac
+    # Updating the executable must not create or modify SSH configuration.
+    if [ "${1:-}" = "update" ]; then
+        if [ "$#" -ne 1 ]; then
+            echo "Usage: sshm update"
+            return 1
+        fi
+        update_self
+        return $?
+    fi
     init_config
     
     case "${1:-list}" in

@@ -149,6 +149,50 @@ chmod +x sshm.sh
 sudo ln -s "$(pwd)/sshm.sh" /usr/local/bin/sshm
 ```
 
+## Versioning
+
+```bash
+sshm version
+# sshm 1.0.0
+sshm --version
+```
+
+Versions use `MAJOR.MINOR.PATCH`: major for incompatible changes, minor for
+new functionality, and patch for fixes. The current version is defined by
+`VERSION` in `sshm.sh`; release notes are in [CHANGELOG.md](CHANGELOG.md).
+
+To publish a version, update `VERSION`, add its changelog entry, and push the
+changes to `main`. Tag the same commit as `vX.Y.Z` (for example `v1.0.0`) to
+mark the release. `sshm update` follows `main`, so bump the version whenever
+publishing an update; tags alone do not change what it downloads.
+
+## Updating
+
+```bash
+sshm update
+```
+
+Downloads the latest `sshm.sh` from this repository's `main` branch on GitHub.
+The download and version metadata are checked before replacing the running
+script. The command displays both versions and installs only a newer version;
+equal or older versions leave the installed script unchanged. Connections,
+passwords, and SSH files are preserved. If the installed script is a symlink,
+the update replaces its target and keeps the symlink intact.
+
+Requires `curl` or `wget` and write access to the script and its directory.
+For a user installation, use `~/.local/bin/sshm`. Running the command from a
+repository checkout updates that checkout's `sshm.sh`; it may overwrite local
+script changes. Updates become available after they are pushed to GitHub.
+
+Older installations without this command need one manual upgrade first:
+
+```bash
+mkdir -p ~/.local/bin
+cp ./sshm.sh ~/.local/bin/sshm
+chmod +x ~/.local/bin/sshm
+sshm update
+```
+
 ## 📖 Usage Guide
 
 ### Adding a Connection
