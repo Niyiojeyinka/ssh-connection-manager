@@ -174,6 +174,35 @@ Description: Production Server
 Connection 'my-server' added successfully!
 ```
 
+### Using an SSH Key
+
+Run `sshm add`, select `1) SSH Key`, and enter the path to an existing private
+key, for example `~/.ssh/id_ed25519`. Paths containing spaces are supported.
+Then connect with `sshm <connection-name>`. Install the matching public key on
+the server first. SSH handles encrypted key passphrase prompts and can use
+keys unlocked in `ssh-agent`; the manager stores only the key path, not the
+private key or its passphrase. `sshpass` is only needed for password connections.
+
+### Clearing Data
+
+Choose the cleanup scope that fits your needs. Both options ask for confirmation
+and keep the manager installed.
+
+| Command | Removes | Preserves | Confirmation |
+| --- | --- | --- | --- |
+| `sshm clear` or `sshm clear --connections` | All saved connections, stored manager passwords, encrypted password files, encryption key, and manager config backup | SSH keys and other SSH files | Type `yes` |
+| `sshm clear --all-ssh` | Everything above and the entire `~/.ssh` directory, including keys, SSH config, `known_hosts`, and `authorized_keys` | Files outside `~/.ssh` | Type `delete all ssh files` |
+
+Use the default scope to reset the manager. Use `--all-ssh` for a full local SSH
+cleanup, such as when preparing a device for transfer or disposal. Any other
+confirmation response or end of input cancels the operation.
+
+`sshm clear-all` is an alias for `sshm clear` and accepts the same options.
+Run `sshm clear --help` to see the available scopes.
+
+Full SSH cleanup does not remove keys stored outside `~/.ssh`, revoke remote
+access, erase backups, or securely wipe a device.
+
 ### Listing Connections
 
 ```bash

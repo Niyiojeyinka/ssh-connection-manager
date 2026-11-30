@@ -227,6 +227,7 @@ init_config() {
 # Example: staging|ubuntu|192.168.1.101|22|key|~/.ssh/id_rsa|Staging Server
 
 EOF
+        chmod 600 "$CONFIG_FILE" || return 1
         echo -e "${GREEN}Created config file at: $CONFIG_FILE${NC}"
     fi
 }
@@ -268,12 +269,26 @@ list_connections() {
 add_connection() {
     echo -e "\n${BLUE}=== Add New SSH Connection ===${NC}\n"
     
-    read -p "Connection name: " name
+    local name user host port auth_choice key password password2 desc confirm
+    read -r -p "Connection name: " name
     read -p "Username: " user
     read -p "Hostname/IP: " host
     read -p "Port [22]: " port
     port=${port:-22}
     
+    if [ -z "$name" ] || [ -z "$user" ] || [ -z "$host" ]; then
+        echo -e "${RED}Error: Name, username, and host are required!${NC}"
+        return 1
+    fi
+    if [[ "$name$user$host" == *"|"* ]] || [[ "$name" == \#* ]]; then
+        echo -e "${RED}Error: Invalid connection fields.${NC}"
+        return 1
+    fi
+    if awk -F '|' -v name="$name" '$1 == name { found=1 } END { exit !found }' "$CONFIG_FILE"; then
+        echo -e "${RED}Error: Connection '$name' already exists!${NC}"
+        return 1
+    fi
+
     echo -e "\nAuthentication method:"
     echo "1) SSH Key"
     echo "2) Password"
@@ -281,10 +296,19 @@ add_connection() {
     
     local auth_type=""
     local key=""
+
+    if [ "$auth_choice" != "1" ] && [ "$auth_choice" != "2" ]; then
+        echo -e "${RED}Select 1 (SSH Key) or 2 (Password).${NC}"
+        return 1
+    fi
     
     if [ "$auth_choice" = "1" ]; then
         auth_type="key"
-        read -p "SSH key file path: " key
+        read -r -p "SSH private key file path: " key
+        if [ -z "$key" ] || [[ "$key" == *"|"* ]]; then
+            echo -e "${RED}A valid key file path is required.${NC}"
+            return 1
+        fi
         
         # Expand tilde in key path
         key="${key/#\~/$HOME}"
@@ -309,7 +333,7 @@ add_connection() {
         fi
         
         # Store password
-        store_password "$name" "$password"
+        store_password "$name" "$password" || return 1
         
         case "$OS_TYPE" in
             macos)
@@ -329,18 +353,6 @@ add_connection() {
     fi
     
     read -p "Description: " desc
-    
-    # Validate inputs
-    if [ -z "$name" ] || [ -z "$user" ] || [ -z "$host" ]; then
-        echo -e "${RED}Error: Name, username, and host are required!${NC}"
-        return 1
-    fi
-    
-    # Check if name already exists
-    if grep -q "^$name|" "$CONFIG_FILE" 2>/dev/null; then
-        echo -e "${RED}Error: Connection '$name' already exists!${NC}"
-        return 1
-    fi
     
     echo "$name|$user|$host|$port|$auth_type|$key|$desc" >> "$CONFIG_FILE"
     echo -e "${GREEN}Connection '$name' added successfully!${NC}"
@@ -415,6 +427,84 @@ delete_connection() {
         echo -e "${GREEN}Connection '$name' deleted.${NC}"
     else
         echo -e "${RED}Connection '$name' not found.${NC}"
+    fi
+}
+
+# Select a cleanup scope and require confirmation before deleting data.
+clear_all_connections() {
+    local scope="${1:---connections}" confirm status phrase
+    case "$scope" in
+        --connections)
+            phrase="yes"
+            echo "This deletes all saved connections and manager credentials."
+            echo "SSH keys, config, known_hosts, and authorized_keys will be preserved."
+            ;;
+        --all-ssh)
+            phrase="delete all ssh files"
+            echo "This deletes all manager credentials and the entire directory: $HOME/.ssh"
+            echo "Including ALL private/public keys, SSH config, known_hosts, and authorized_keys."
+            echo "Key files outside this directory are not removed."
+            ;;
+        --help|-h)
+            echo "Usage: sshm clear [--connections | --all-ssh]"
+            echo "  --connections  Clear saved connections and credentials (default); keep SSH files"
+            echo "  --all-ssh      Also delete the entire ~/.ssh directory"
+            return 0
+            ;;
+        *)
+            echo "Unknown cleanup option: $scope"
+            echo "Usage: sshm clear [--connections | --all-ssh]"
+            return 1
+            ;;
+    esac
+    if [ -z "$HOME" ] || [ "$HOME" = "/" ]; then
+        echo -e "${RED}Cannot clear SSH files: invalid HOME directory.${NC}"
+        return 1
+    fi
+    echo "The manager will remain installed."
+    read -r -p "Type '$phrase' to confirm: " confirm
+    if [ "$confirm" != "$phrase" ]; then
+        echo "Clear cancelled."
+        return 0
+    fi
+
+    case "$OS_TYPE" in
+        macos)
+            # Match the whole service, including credentials orphaned by config edits.
+            while true; do
+                security delete-generic-password -s "$KEYCHAIN_SERVICE" >/dev/null 2>&1
+                status=$?
+                [ "$status" -eq 44 ] && break # Keychain item not found
+                if [ "$status" -ne 0 ]; then
+                    echo -e "${RED}Could not clear Keychain credentials; connections retained.${NC}"
+                    return 1
+                fi
+            done
+            ;;
+        linux)
+            if command -v secret-tool &> /dev/null; then
+                if ! secret-tool clear service "$KEYCHAIN_SERVICE"; then
+                    echo -e "${RED}Could not clear GNOME Keyring credentials; connections retained.${NC}"
+                    return 1
+                fi
+            fi
+            ;;
+    esac
+
+    if [ "$scope" = "--all-ssh" ]; then
+        if ! rm -rf -- "$HOME/.ssh"; then
+            echo -e "${RED}Could not remove all SSH files.${NC}"
+            return 1
+        fi
+        echo -e "${GREEN}All files in ~/.ssh and stored manager credentials cleared.${NC}"
+    else
+        if ! rm -f -- "$CONFIG_FILE" "${CONFIG_FILE}.bak" "$ENCRYPTED_PASS_FILE" \
+            "${ENCRYPTED_PASS_FILE}.tmp" "$HOME/.ssh/.sshm_key"; then
+            echo -e "${RED}Could not remove all manager data.${NC}"
+            return 1
+        fi
+        init_config || return 1
+        echo -e "${GREEN}All connections and stored manager credentials cleared.${NC}"
     fi
 }
 
@@ -520,15 +610,17 @@ connect() {
         # Use sshpass for password authentication
         SSHPASS="$password" sshpass -e ssh -o StrictHostKeyChecking=no -p "$port" "${user}@${host}"
     else
-        # Key-based authentication
-        local ssh_cmd="ssh -p $port"
-        
+        # Pass arguments directly so spaces and shell characters stay literal.
+        local ssh_args=(-p "${port:-22}")
         if [ -n "$key" ]; then
-            ssh_cmd="$ssh_cmd -i $key"
+            key="${key/#\~/$HOME}"
+            if [ ! -f "$key" ] || [ ! -r "$key" ]; then
+                echo -e "${RED}SSH key file not found or unreadable: $key${NC}"
+                return 1
+            fi
+            ssh_args+=(-i "$key")
         fi
-        
-        ssh_cmd="$ssh_cmd ${user}@${host}"
-        eval $ssh_cmd
+        ssh "${ssh_args[@]}" "${user}@${host}"
     fi
 }
 
@@ -550,6 +642,8 @@ show_help() {
     echo -e "  ${GREEN}edit${NC}                  Edit configuration file"
     echo -e "  ${GREEN}update-password${NC}       Update password for a connection"
     echo -e "  ${GREEN}delete${NC}, ${GREEN}del${NC}           Delete a connection"
+    echo -e "  ${GREEN}clear${NC} [--connections | --all-ssh]  Clear data with confirmation"
+    echo -e "  ${GREEN}clear-all${NC}             Alias for clear"
     echo -e "  ${GREEN}uninstall${NC}             Remove all data and cleanup"
     echo -e "  ${GREEN}help${NC}, ${GREEN}-h${NC}, ${GREEN}--help${NC}      Show this help message"
     echo ""
@@ -654,6 +748,13 @@ main() {
         delete|del)
             delete_connection
             ;;
+        clear|clear-all)
+            if [ "$#" -gt 2 ]; then
+                echo "Usage: sshm clear [--connections | --all-ssh]"
+                return 1
+            fi
+            clear_all_connections "$2"
+            ;;
         uninstall)
             uninstall
             ;;
@@ -671,4 +772,6 @@ main() {
     esac
 }
 
-main "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi
